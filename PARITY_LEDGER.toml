@@ -1,0 +1,371 @@
+# Citizens parity ledger for sunrise-npcs.
+#
+# Upstream oracle: Citizens 2.0.35-SNAPSHOT (`net.citizensnpcs`), read as a
+# behaviour reference only; no Java sources are vendored here.
+#
+# Built so far: NPC record/registry, the three core traits (LookClose, Commands,
+# Waypoints), the per-viewer tick engine, and the /npc command surface.
+#
+# status: "done" | "partial" | "todo" | "platform"
+# weight: 1 (nice-to-have) | 2 (standard) | 3 (core server workflow)
+# Every `done` row names at least one test function that exists in tests/.
+
+[[topic]]
+id = "sys.registry.model"
+kind = "subsystem"
+category = "registry"
+module = "Core"
+upstream = "NPCRegistry + NPC metadata, hologram and equipment trait fields"
+aliases = []
+status = "done"
+tests = ["skin_equipment_and_hologram_mutation", "toml_roundtrip_preserves_npcs"]
+weight = 3
+notes = "Name/UUID/id, entity type, world pose, skin, equipment and hologram lines with validation."
+
+[[topic]]
+id = "sys.registry.create"
+kind = "subsystem"
+category = "registry"
+module = "Core"
+upstream = "NPCRegistry.createNPC / createNamedNPC"
+aliases = []
+status = "done"
+tests = ["create_lookup_and_duplicate_names"]
+weight = 3
+notes = "Assigns a runtime id and v4 UUID, defaults the hologram to the NPC name, rejects duplicate names case-insensitively."
+
+[[topic]]
+id = "sys.registry.rename"
+kind = "subsystem"
+category = "registry"
+module = "Core"
+upstream = "NPC.setName + hologram refresh"
+aliases = []
+status = "done"
+tests = ["rename_updates_indexes"]
+weight = 2
+notes = "Updates the name index and follows a default (single-line) hologram; names stay unique."
+
+[[topic]]
+id = "sys.registry.remove"
+kind = "subsystem"
+category = "registry"
+module = "Core"
+upstream = "NPCRegistry.deregister"
+aliases = []
+status = "done"
+tests = ["remove_clears_indexes_and_selection"]
+weight = 3
+notes = "Removes name/UUID/id indexes, selections, patrol state and click cooldowns."
+
+[[topic]]
+id = "sys.registry.selection"
+kind = "subsystem"
+category = "registry"
+module = "Core"
+upstream = "NPCRegistry.selectNPC / getSelectedNPC"
+aliases = []
+status = "done"
+tests = ["selection_resolution_by_id_and_name"]
+weight = 2
+notes = "Per-player selection resolved by numeric id or case-insensitive name."
+
+[[topic]]
+id = "trait.look_close"
+kind = "trait"
+category = "traits"
+module = "LookClose"
+upstream = "trait.LookClose"
+aliases = ["lookclose"]
+status = "done"
+tests = ["look_close_rotates_head_toward_viewer", "look_close_ignores_distant_and_other_world_players"]
+weight = 3
+notes = "Head yaw/pitch track the nearest viewer inside the configured range; unchanged rotations are not re-sent."
+
+[[topic]]
+id = "trait.commands"
+kind = "trait"
+category = "traits"
+module = "Commands"
+upstream = "trait.Commands / CommandTrait"
+aliases = ["commands"]
+status = "done"
+tests = ["click_commands_apply_permission_and_cooldown", "click_without_trait_and_unknown_npc"]
+weight = 3
+notes = "Per-side click lists, permission-gated entries, shared cooldown and %player%/%npc%/%npc_id%/%uuid% expansion."
+
+[[topic]]
+id = "trait.commands.persistence"
+kind = "trait"
+category = "traits"
+module = "Commands"
+upstream = "trait.Commands serialized click lists"
+aliases = []
+status = "done"
+tests = ["click_kind_roundtrips_through_commands"]
+weight = 2
+notes = "Left and right click lists survive a TOML save/load cycle."
+
+[[topic]]
+id = "trait.waypoints"
+kind = "trait"
+category = "traits"
+module = "Waypoints"
+upstream = "trait.Waypoints"
+aliases = ["waypoints", "patrol"]
+status = "done"
+tests = ["waypoint_patrol_moves_and_loops", "invalid_waypoints_and_look_range_are_rejected"]
+weight = 3
+notes = "Looping multi-point path with blocks-per-second speed, pause between points, and single-world validation."
+
+[[topic]]
+id = "engine.visibility"
+kind = "engine"
+category = "view"
+module = "ViewEngine"
+upstream = "CitizensTracker spawn/despawn by world and render distance"
+aliases = []
+status = "done"
+tests = ["spawn_despawn_by_world_and_view_distance"]
+weight = 3
+notes = "Visibility is same-world plus horizontal distance within the viewer's view distance."
+
+[[topic]]
+id = "engine.diff"
+kind = "engine"
+category = "view"
+module = "ViewEngine"
+upstream = "Citizens update packets: spawn, despawn, look, move"
+aliases = []
+status = "done"
+tests = ["move_and_look_diffs_only_on_change", "multiple_viewers_get_independent_updates"]
+weight = 3
+notes = "Per-viewer diffing emits each update once; viewers keep independent cached state."
+
+[[topic]]
+id = "engine.lifecycle"
+kind = "engine"
+category = "view"
+module = "ViewEngine"
+upstream = "CitizensTracker.despawnAll / player quit"
+aliases = []
+status = "done"
+tests = ["remove_viewer_despawns_visible_npcs"]
+weight = 2
+notes = "Removing a viewer despawns every NPC it currently sees and is idempotent."
+
+[[topic]]
+id = "cmd.create"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc create <name> [type]"
+aliases = ["npc create"]
+status = "done"
+tests = ["create_select_remove_and_rename_flow"]
+weight = 3
+notes = "Creates at the sender location, selects the new NPC and defaults to the player entity type."
+
+[[topic]]
+id = "cmd.select"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc select <name>"
+aliases = ["npc select"]
+status = "done"
+tests = ["create_select_remove_and_rename_flow"]
+weight = 3
+notes = "Selects by name or id for the following subcommands."
+
+[[topic]]
+id = "cmd.remove"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc remove [name]"
+aliases = ["npc remove"]
+status = "done"
+tests = ["create_select_remove_and_rename_flow"]
+weight = 3
+notes = "Removes an explicit target or the selected NPC."
+
+[[topic]]
+id = "cmd.rename"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc rename <name>"
+aliases = ["npc rename"]
+status = "done"
+tests = ["create_select_remove_and_rename_flow"]
+weight = 2
+notes = "Renames the selected NPC and keeps name lookups consistent."
+
+[[topic]]
+id = "cmd.skin"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc skin <texture> [signature]"
+aliases = ["npc skin"]
+status = "done"
+tests = ["skin_look_tphere_moveto_and_list"]
+weight = 2
+notes = "Stores texture and optional signature with character validation."
+
+[[topic]]
+id = "cmd.look"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc look <range|off>"
+aliases = ["npc look"]
+status = "done"
+tests = ["skin_look_tphere_moveto_and_list"]
+weight = 2
+notes = "Enables LookClose with a bounded range or removes the trait."
+
+[[topic]]
+id = "cmd.tphere"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc tphere"
+aliases = ["npc tphere"]
+status = "done"
+tests = ["skin_look_tphere_moveto_and_list"]
+weight = 2
+notes = "Moves the selected NPC to the sender's current location."
+
+[[topic]]
+id = "cmd.moveto"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc moveto <x> <y> <z> [yaw] [pitch]"
+aliases = ["npc moveto"]
+status = "done"
+tests = ["skin_look_tphere_moveto_and_list"]
+weight = 2
+notes = "World-preserving coordinate move with optional rotation."
+
+[[topic]]
+id = "cmd.cmd"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc command add|remove|clear|cooldown|list"
+aliases = ["npc cmd"]
+status = "done"
+tests = ["cmd_edits_permissions_and_cooldown"]
+weight = 3
+notes = "Edits left/right click lists, per-entry permission nodes and the shared cooldown."
+
+[[topic]]
+id = "cmd.list"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc list"
+aliases = ["npc list"]
+status = "done"
+tests = ["skin_look_tphere_moveto_and_list"]
+weight = 2
+notes = "Lists id, name, entity type, world and coordinates, marking the current selection."
+
+[[topic]]
+id = "cmd.save"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc save"
+aliases = ["npc save"]
+status = "done"
+tests = ["save_and_reload_service"]
+weight = 3
+notes = "Writes the registry document to the configured path and clears the dirty flag."
+
+[[topic]]
+id = "cmd.reload"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc reload"
+aliases = ["npc reload"]
+status = "done"
+tests = ["save_and_reload_service"]
+weight = 3
+notes = "Re-reads the registry document and reports the loaded count."
+
+[[topic]]
+id = "cmd.help"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc help"
+aliases = ["npc help", "npc"]
+status = "done"
+tests = ["command_permission_gating"]
+weight = 1
+notes = "Prints the subcommand table without requiring a permission node."
+
+[[topic]]
+id = "cmd.parsing"
+kind = "command"
+category = "command"
+module = "Citizens"
+upstream = "/npc argument parsing"
+aliases = []
+status = "done"
+tests = ["parse_errors_are_typed"]
+weight = 2
+notes = "Missing, unknown or malformed arguments return typed errors instead of panicking."
+
+[[topic]]
+id = "sys.permissions"
+kind = "subsystem"
+category = "permissions"
+module = "Core"
+upstream = "Citizens permission enforcement"
+aliases = []
+status = "done"
+tests = ["command_permission_gating"]
+weight = 3
+notes = "One node per subcommand with npc.admin and * overrides plus prefix wildcards."
+
+[[topic]]
+id = "sys.persistence"
+kind = "subsystem"
+category = "storage"
+module = "Core"
+upstream = "Citizens saves.yml / NPC data files"
+aliases = []
+status = "done"
+tests = ["toml_roundtrip_preserves_npcs", "load_rejects_duplicate_names_and_bad_version", "load_rejects_duplicate_ids", "save_without_path_is_an_error"]
+weight = 3
+notes = "Versioned TOML document with duplicate id/uuid/name rejection and path errors surfaced."
+
+[[topic]]
+id = "sys.registry.fields"
+kind = "subsystem"
+category = "registry"
+module = "Core"
+upstream = "NPC entity metadata"
+aliases = []
+status = "partial"
+tests = ["create_lookup_and_duplicate_names"]
+weight = 2
+notes = "Entity types, skins, equipment and holograms are modelled; riding, age, poses and owners are not built yet."
+
+[[topic]]
+id = "trait.equipment.command"
+kind = "trait"
+category = "traits"
+module = "Equipment"
+upstream = "trait.Equipment"
+aliases = ["equipment"]
+status = "partial"
+tests = ["skin_equipment_and_hologram_mutation"]
+weight = 2
+notes = "Six equipment slots are stored and validated; the /npc equipment command surface is not built yet."
