@@ -22,6 +22,11 @@ pub use view::{Transform, ViewEngine, ViewUpdate, Viewer};
 pub type NpcId = u64;
 
 /// Player identifier (128-bit UUID).
+pub use sunrise_plugin_sdk as sdk;
+pub use sunrise_plugin_sdk::identity::PlayerId as SdkPlayerId;
+pub use sunrise_plugin_sdk::permission::PermissionProvider as SdkPermissionProvider;
+pub use sunrise_plugin_sdk::spatial::Location as SdkLocation;
+
 pub type PlayerId = u128;
 
 /// World position with body orientation.
@@ -87,6 +92,34 @@ impl Location {
     }
 }
 
+impl From<&sunrise_plugin_sdk::spatial::Location> for Location {
+    fn from(loc: &sunrise_plugin_sdk::spatial::Location) -> Self {
+        Self {
+            world: loc.world.as_str().to_owned(),
+            x: loc.x,
+            y: loc.y,
+            z: loc.z,
+            yaw: loc.yaw,
+            pitch: loc.pitch,
+        }
+    }
+}
+
+impl From<sunrise_plugin_sdk::spatial::Location> for Location {
+    fn from(loc: sunrise_plugin_sdk::spatial::Location) -> Self {
+        Self::from(&loc)
+    }
+}
+
+impl TryFrom<&Location> for sunrise_plugin_sdk::spatial::Location {
+    type Error = sunrise_plugin_sdk::error::SdkError;
+
+    fn try_from(loc: &Location) -> std::result::Result<Self, Self::Error> {
+        let world = sunrise_plugin_sdk::identity::WorldId::new(&loc.world)?;
+        Ok(Self::new(world, loc.x, loc.y, loc.z, loc.yaw, loc.pitch))
+    }
+}
+
 /// Core error type shared across every subsystem.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum NpcError {
@@ -143,6 +176,20 @@ impl Permissions {
 
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+}
+
+impl sunrise_plugin_sdk::permission::PermissionProvider for Permissions {
+    fn check_permission(
+        &self,
+        _player: sunrise_plugin_sdk::identity::PlayerId,
+        node: &str,
+    ) -> sunrise_plugin_sdk::permission::Tristate {
+        if self.allows(node) {
+            sunrise_plugin_sdk::permission::Tristate::True
+        } else {
+            sunrise_plugin_sdk::permission::Tristate::Undefined
+        }
     }
 }
 
@@ -225,4 +272,45 @@ pub(crate) fn validate_text(raw: &str, field: &str, max: usize) -> Result<String
 pub(crate) fn parse_number<T: std::str::FromStr>(raw: &str, field: &str) -> Result<T> {
     raw.parse::<T>()
         .map_err(|_| NpcError::InvalidArgument(format!("invalid {field}: {raw}")))
+}
+
+#[cfg(test)]
+mod sdk_bridge_tests {
+    use super::*;
+    use sunrise_plugin_sdk::identity::WorldId;
+    use sunrise_plugin_sdk::permission::Tristate;
+
+    #[test]
+    fn location_and_sdk_location_round_trip() {
+        let loc = Location {
+            world: "overworld".to_owned(),
+            x: 10.5,
+            y: 64.0,
+            z: -2.0,
+            yaw: 90.0,
+            pitch: -15.0,
+        };
+        let sdk_loc = SdkLocation::try_from(&loc).expect("valid world id");
+        assert_eq!(sdk_loc.world, WorldId::new("overworld").expect("valid"));
+        assert_eq!(Location::from(&sdk_loc), loc);
+        assert_eq!(Location::from(sdk_loc), loc);
+    }
+
+    #[test]
+    fn permissions_implements_sdk_permission_provider() {
+        let mut perms = Permissions::new();
+        perms.grant("citizens.npc.*");
+
+        let player = SdkPlayerId::new(1);
+        assert_eq!(
+            perms.check_permission(player, "citizens.npc.create"),
+            Tristate::True
+        );
+        assert!(perms.has_permission(player, "citizens.npc.create"));
+        assert_eq!(
+            perms.check_permission(player, "citizens.admin"),
+            Tristate::Undefined
+        );
+        assert!(!perms.has_permission(player, "citizens.admin"));
+    }
 }
