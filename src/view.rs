@@ -143,6 +143,10 @@ impl ViewEngine {
         self.sessions.len()
     }
 
+    pub fn viewer_ids(&self) -> Vec<PlayerId> {
+        self.sessions.keys().copied().collect()
+    }
+
     pub fn is_visible(&self, viewer: PlayerId, npc: NpcId) -> bool {
         self.sessions
             .get(&viewer)

@@ -1,6 +1,6 @@
 //! End-to-end lifecycle test for `sunrise-npcs` as an SDK v3.3.0 plugin.
 
-use sunrise_npcs::sdk_plugin::{NpcsPlugin, NpcsService};
+use sunrise_npcs::sdk_plugin::{NpcsPlugin, NpcsService, PLUGIN_NAME};
 use sunrise_plugin_sdk::actor::{CommandActor, VecMessageSink};
 use sunrise_plugin_sdk::error::SdkResult;
 use sunrise_plugin_sdk::identity::{PlayerId, PlayerRef, WorldId};
@@ -27,18 +27,21 @@ fn npcs_plugin_boots_serves_commands_and_tears_down() -> SdkResult<()> {
     let world = WorldId::new("overworld")?;
     let player = PlayerId::new(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
     let spawn = Location::at(world, 0.0, 64.0, 0.0);
+    let dir = tempfile::tempdir()
+        .map_err(|error| sunrise_plugin_sdk::error::SdkError::PluginError(error.to_string()))?;
 
     let plugin = NpcsPlugin::new();
     let service = plugin.service();
 
     let mut host = LiveServerHost::new();
+    host.server_mut().set_data_dir(dir.path());
     host.server_mut()
         .add_player(MockPlayer::new(player, "Steve", spawn.clone()));
 
     let mut manager = PluginManager::new();
     manager.register(Box::new(plugin))?;
-    assert_eq!(manager.enable_all(&mut host)?, vec!["sunrise-npcs"]);
-    assert_eq!(manager.state("sunrise-npcs"), Some(&PluginState::Enabled));
+    assert_eq!(manager.enable_all(&mut host)?, vec![PLUGIN_NAME]);
+    assert_eq!(manager.state(PLUGIN_NAME), Some(&PluginState::Enabled));
     assert_eq!(host.commands().command_count(), 1);
     assert_eq!(host.event_bus().listener_count(), 1);
 
@@ -56,10 +59,35 @@ fn npcs_plugin_boots_serves_commands_and_tears_down() -> SdkResult<()> {
     assert_eq!(service.len(), 1);
     assert_eq!(registered.len(), 1);
 
+    host.tick_folia();
+    assert_eq!(service.viewer_count(), 1);
+    assert_eq!(service.visible_count(player.as_u128()), 1);
+
     let (result, messages) = dispatch(&mut host, &actor, "/npc list");
     assert!(matches!(result, Ok(CommandResult::Ok(_))));
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains("SteveNPC"), "{messages:?}");
+
+    manager.disable_all(&mut host)?;
+    assert_eq!(manager.state(PLUGIN_NAME), Some(&PluginState::Disabled));
+    assert_eq!(host.commands().command_count(), 0);
+    assert_eq!(host.event_bus().listener_count(), 0);
+    assert!(!host.services().contains::<NpcsService>());
+    assert!(host.folia().folia_handle().is_empty());
+    assert_eq!(service.len(), 0);
+    assert_eq!(service.viewer_count(), 0);
+
+    let saved = dir.path().join(PLUGIN_NAME).join("npcs.toml");
+    assert!(saved.exists(), "npcs should be persisted on disable");
+
+    assert_eq!(manager.enable_all(&mut host)?, vec![PLUGIN_NAME]);
+    assert_eq!(service.len(), 1, "NPCs should survive disable -> enable");
+    let (result, messages) = dispatch(&mut host, &actor, "/npc list");
+    assert!(matches!(result, Ok(CommandResult::Ok(_))));
+    assert!(messages[0].contains("SteveNPC"), "{messages:?}");
+
+    host.tick_folia();
+    assert_eq!(service.viewer_count(), 1);
 
     let (result, messages) = dispatch(&mut host, &actor, "/npc remove SteveNPC");
     assert!(matches!(result, Ok(CommandResult::Ok(_))));
@@ -67,11 +95,11 @@ fn npcs_plugin_boots_serves_commands_and_tears_down() -> SdkResult<()> {
     assert_eq!(service.len(), 0);
 
     manager.disable_all(&mut host)?;
-    assert_eq!(manager.state("sunrise-npcs"), Some(&PluginState::Disabled));
     assert_eq!(host.commands().command_count(), 0);
     assert_eq!(host.event_bus().listener_count(), 0);
     assert!(!host.services().contains::<NpcsService>());
     assert!(host.folia().folia_handle().is_empty());
     assert_eq!(service.len(), 0);
+    assert_eq!(service.viewer_count(), 0);
     Ok(())
 }
