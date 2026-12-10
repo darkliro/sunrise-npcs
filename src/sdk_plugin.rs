@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk` v3.3.0 host binding for the NPC engine.
+//! `sunrise-plugin-sdk` v3.5.0 host binding for the NPC engine.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use sunrise_plugin_sdk::event::EventPriority;
 use sunrise_plugin_sdk::events::player::PlayerQuitEvent;
 use sunrise_plugin_sdk::folia::FoliaTaskId;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
-use sunrise_plugin_sdk::plugin::{CommandResult, PluginMeta};
+use sunrise_plugin_sdk::plugin::{ApiVersion, CommandResult, PluginMeta};
 use sunrise_plugin_sdk::server::ServerContext;
 
 use crate::command::{CommandOutcome, CommandSender, NpcService};
@@ -178,7 +178,8 @@ impl Default for NpcsPlugin {
 impl NpcsPlugin {
     pub fn new() -> Self {
         Self {
-            meta: PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION")),
+            meta: PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
+                .with_api_version(ApiVersion::new(3, 5)),
             service: NpcsService::new(),
             tick_task: None,
         }
