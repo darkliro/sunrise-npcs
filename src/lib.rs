@@ -3,6 +3,7 @@
 pub mod command;
 pub mod model;
 pub mod registry;
+pub mod sdk_plugin;
 pub mod view;
 
 use std::collections::BTreeSet;
@@ -16,6 +17,7 @@ pub use model::{
     Npc, NpcSnapshot, Skin, Traits, Waypoints,
 };
 pub use registry::{ClickResult, NpcRegistry};
+pub use sdk_plugin::NpcsPlugin;
 pub use view::{Transform, ViewEngine, ViewUpdate, Viewer};
 
 /// Stable runtime identifier assigned by the registry.
@@ -281,7 +283,8 @@ mod sdk_bridge_tests {
     use sunrise_plugin_sdk::permission::Tristate;
 
     #[test]
-    fn location_and_sdk_location_round_trip() {
+    fn location_and_sdk_location_round_trip() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
         let loc = Location {
             world: "overworld".to_owned(),
             x: 10.5,
@@ -290,10 +293,11 @@ mod sdk_bridge_tests {
             yaw: 90.0,
             pitch: -15.0,
         };
-        let sdk_loc = SdkLocation::try_from(&loc).expect("valid world id");
-        assert_eq!(sdk_loc.world, WorldId::new("overworld").expect("valid"));
+        let sdk_loc = SdkLocation::try_from(&loc)?;
+        assert_eq!(sdk_loc.world, WorldId::new("overworld")?);
         assert_eq!(Location::from(&sdk_loc), loc);
         assert_eq!(Location::from(sdk_loc), loc);
+        Ok(())
     }
 
     #[test]
