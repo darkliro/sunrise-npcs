@@ -353,10 +353,10 @@ category = "registry"
 module = "Core"
 upstream = "NPC entity metadata"
 aliases = []
-status = "partial"
-tests = ["create_lookup_and_duplicate_names"]
+status = "done"
+tests = ["registry_metadata_fields_roundtrip"]
 weight = 2
-notes = "Entity types, skins, equipment and holograms are modelled; riding, age, poses and owners are not built yet."
+notes = "Entity types, skins, equipment, holograms, riding, age, poses and owners are modelled, validated and persisted."
 
 [[topic]]
 id = "trait.equipment.command"
@@ -365,7 +365,7 @@ category = "traits"
 module = "Equipment"
 upstream = "trait.Equipment"
 aliases = ["equipment"]
-status = "partial"
-tests = ["skin_equipment_and_hologram_mutation"]
+status = "done"
+tests = ["equip_command_sets_clears_and_lists", "npcs_plugin_boots_serves_commands_and_tears_down"]
 weight = 2
-notes = "Six equipment slots are stored and validated; the /npc equipment command surface is not built yet."
+notes = "/npc equip and /npc equipment set, clear and list the six equipment slots through the engine and SDK command surface."

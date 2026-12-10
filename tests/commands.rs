@@ -2,7 +2,9 @@ mod support;
 
 use std::path::PathBuf;
 
-use sunrise_npcs::{ClickKind, CommandSender, EntityType, NpcError, NpcRegistry, NpcService};
+use sunrise_npcs::{
+    ClickKind, CommandSender, EntityType, EquipSlot, NpcError, NpcRegistry, NpcService,
+};
 use support::{admin, loc, perms};
 
 fn service() -> NpcService {
@@ -221,4 +223,95 @@ fn parse_errors_are_typed() {
             .handle_click(&sender, 1, ClickKind::Left, 0)
             .is_err()
     );
+}
+
+#[test]
+fn equip_command_sets_clears_and_lists() {
+    let mut service = service();
+    let sender = sender();
+    service.execute(&sender, "npc create Guard", 0).unwrap();
+    let id = service.registry().selection(sender.id).unwrap();
+
+    let set = service
+        .execute(&sender, "npc equip helmet minecraft:diamond_helmet", 0)
+        .unwrap();
+    assert!(set.messages[0].contains("helmet"));
+    assert_eq!(
+        service
+            .registry()
+            .get(id)
+            .unwrap()
+            .equipment
+            .get(EquipSlot::Helmet),
+        Some("minecraft:diamond_helmet")
+    );
+
+    service
+        .execute(
+            &sender,
+            "npc equipment chest minecraft:netherite_chestplate",
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .registry()
+            .get(id)
+            .unwrap()
+            .equipment
+            .get(EquipSlot::Chestplate),
+        Some("minecraft:netherite_chestplate")
+    );
+
+    let listed = service.execute(&sender, "npc equipment", 0).unwrap();
+    assert_eq!(listed.messages.len(), 6);
+    assert!(
+        listed
+            .messages
+            .iter()
+            .any(|line| line == "helmet: minecraft:diamond_helmet")
+    );
+    assert!(
+        listed
+            .messages
+            .iter()
+            .any(|line| line == "main_hand: empty")
+    );
+
+    service
+        .execute(&sender, "npc equip helmet clear", 0)
+        .unwrap();
+    assert_eq!(
+        service
+            .registry()
+            .get(id)
+            .unwrap()
+            .equipment
+            .get(EquipSlot::Helmet),
+        None
+    );
+
+    assert!(matches!(
+        service.execute(&sender, "npc equip sideways sword", 0),
+        Err(NpcError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        service.execute(&sender, "npc equip helmet", 0),
+        Err(NpcError::InvalidArgument(_))
+    ));
+
+    let other = CommandSender::new(2, "Bob")
+        .with_permissions(perms(&["*"]))
+        .at(loc("world", 0.0, 64.0, 0.0));
+    assert!(matches!(
+        service.execute(&other, "npc equip boots minecraft:iron_boots", 0),
+        Err(NpcError::NoSelection)
+    ));
+    let limited = CommandSender::new(3, "Carol")
+        .with_permissions(perms(&["npc.list"]))
+        .at(loc("world", 0.0, 64.0, 0.0));
+    assert!(matches!(
+        service.execute(&limited, "npc equipment", 0),
+        Err(NpcError::PermissionDenied(_))
+    ));
 }

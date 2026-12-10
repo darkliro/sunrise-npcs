@@ -1,7 +1,8 @@
 mod support;
 
-use sunrise_npcs::{EntityType, EquipSlot, NpcError, NpcRegistry, Skin};
+use sunrise_npcs::{EntityPose, EntityType, EquipSlot, NpcError, NpcRegistry, Skin};
 use support::new_npc;
+use uuid::Uuid;
 
 #[test]
 fn create_lookup_and_duplicate_names() {
@@ -145,4 +146,64 @@ fn selection_resolution_by_id_and_name() {
         registry.set_selection(player, 999),
         Err(NpcError::NotFound(_))
     ));
+}
+
+#[test]
+fn registry_metadata_fields_roundtrip() {
+    let mut registry = NpcRegistry::new();
+    let rider = registry
+        .create(new_npc("Rider", "world", 0.0, 64.0, 0.0))
+        .unwrap();
+    let vehicle = registry
+        .create(new_npc("Horse", "world", 1.0, 64.0, 1.0))
+        .unwrap();
+
+    registry.set_riding(rider, Some(vehicle)).unwrap();
+    registry.set_age(rider, Some(-1200)).unwrap();
+    registry
+        .set_poses(rider, [EntityPose::Sitting, EntityPose::Sneaking])
+        .unwrap();
+    let owner = Uuid::new_v4();
+    registry.set_owners(rider, [owner, owner]).unwrap();
+
+    let npc = registry.get(rider).unwrap();
+    assert_eq!(npc.riding, Some(vehicle));
+    assert_eq!(npc.age, Some(-1200));
+    assert_eq!(
+        npc.poses.iter().map(EntityPose::as_str).collect::<Vec<_>>(),
+        vec!["sneaking", "sitting"]
+    );
+    assert_eq!(npc.owners, vec![owner]);
+
+    assert!(matches!(
+        registry.set_riding(rider, Some(rider)),
+        Err(NpcError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        registry.set_riding(vehicle, Some(rider)),
+        Err(NpcError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        registry.set_riding(rider, Some(999)),
+        Err(NpcError::NotFound(_))
+    ));
+    assert!(matches!(
+        registry.set_age(rider, Some(1_000_000)),
+        Err(NpcError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        registry.set_owners(rider, [Uuid::nil()]),
+        Err(NpcError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        EntityPose::parse("not a pose"),
+        Err(NpcError::InvalidArgument(_))
+    ));
+
+    let text = registry.to_toml().unwrap();
+    let restored = NpcRegistry::from_toml(&text).unwrap();
+    assert_eq!(restored.get(rider).unwrap(), registry.get(rider).unwrap());
+
+    registry.remove(vehicle).unwrap();
+    assert_eq!(registry.get(rider).unwrap().riding, None);
 }

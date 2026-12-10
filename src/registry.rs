@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{
-    ClickKind, CommandTrait, EquipSlot, LookClose, NpcSnapshot, Skin, Waypoints,
+    ClickKind, CommandTrait, EntityPose, EquipSlot, LookClose, NpcSnapshot, Skin, Waypoints,
     validate_permission_node,
 };
 use crate::{
@@ -81,6 +81,10 @@ impl NpcRegistry {
             skin: None,
             equipment: Default::default(),
             hologram: vec![name.clone()],
+            riding: None,
+            age: None,
+            poses: BTreeSet::new(),
+            owners: Vec::new(),
             traits: Default::default(),
         };
         npc.validate()?;
@@ -156,6 +160,11 @@ impl NpcRegistry {
             .npcs
             .remove(&id)
             .ok_or_else(|| NpcError::NotFound(id.to_string()))?;
+        for rider in self.npcs.values_mut() {
+            if rider.riding == Some(id) {
+                rider.riding = None;
+            }
+        }
         self.name_index.remove(&name_key(&npc.name));
         self.uuid_index.remove(&npc.uuid);
         self.patrol.remove(&id);
@@ -181,6 +190,84 @@ impl NpcRegistry {
         let npc = self.get_mut(id)?;
         npc.hologram = lines;
         npc.validate()
+    }
+
+    /// Sets the vehicle an NPC rides, rejecting self and cyclic links.
+    pub fn set_riding(&mut self, id: NpcId, vehicle: Option<NpcId>) -> Result<()> {
+        if let Some(vehicle) = vehicle {
+            let mut cursor = Some(vehicle);
+            let mut seen = BTreeSet::new();
+            while let Some(current) = cursor {
+                if current == id {
+                    return Err(NpcError::InvalidArgument(format!(
+                        "riding cycle on npc #{id}"
+                    )));
+                }
+                if !seen.insert(current) {
+                    return Err(NpcError::InvalidArgument("riding cycle".into()));
+                }
+                cursor = self.get(current)?.riding;
+            }
+        }
+        self.get_mut(id)?.riding = vehicle;
+        Ok(())
+    }
+
+    pub fn set_age(&mut self, id: NpcId, age: Option<i32>) -> Result<()> {
+        if let Some(age) = age {
+            crate::model::validate_age(age)?;
+        }
+        self.get_mut(id)?.age = age;
+        Ok(())
+    }
+
+    pub fn set_poses<I>(&mut self, id: NpcId, poses: I) -> Result<()>
+    where
+        I: IntoIterator<Item = EntityPose>,
+    {
+        let mut set = BTreeSet::new();
+        for pose in poses {
+            pose.validate()?;
+            set.insert(pose);
+        }
+        self.get_mut(id)?.poses = set;
+        Ok(())
+    }
+
+    pub fn set_owners<I>(&mut self, id: NpcId, owners: I) -> Result<()>
+    where
+        I: IntoIterator<Item = Uuid>,
+    {
+        let mut list: Vec<Uuid> = Vec::new();
+        for owner in owners {
+            if !list.contains(&owner) {
+                list.push(owner);
+            }
+        }
+        crate::model::validate_owners(&list)?;
+        self.get_mut(id)?.owners = list;
+        Ok(())
+    }
+
+    fn validate_riding_links(&self) -> Result<()> {
+        for npc in self.npcs.values() {
+            let mut cursor = npc.riding;
+            let mut seen = BTreeSet::new();
+            while let Some(current) = cursor {
+                if current == npc.id || !seen.insert(current) {
+                    return Err(NpcError::InvalidArgument(format!(
+                        "riding cycle on npc #{}",
+                        npc.id
+                    )));
+                }
+                let target = self
+                    .npcs
+                    .get(&current)
+                    .ok_or_else(|| NpcError::NotFound(current.to_string()))?;
+                cursor = target.riding;
+            }
+        }
+        Ok(())
     }
 
     pub fn set_look_close(&mut self, id: NpcId, look_close: Option<LookClose>) -> Result<()> {
@@ -421,6 +508,7 @@ impl NpcRegistry {
             registry.uuid_index.insert(npc.uuid, npc.id);
             registry.npcs.insert(npc.id, npc);
         }
+        registry.validate_riding_links()?;
         if let Some(highest) = registry.npcs.keys().next_back().copied() {
             registry.next_id = registry.next_id.max(highest.saturating_add(1));
         }

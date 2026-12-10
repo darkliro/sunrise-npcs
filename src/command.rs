@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    ClickCommand, ClickKind, CommandTrait, EntityType, LookClose, MAX_COOLDOWN_MS, NewNpc, Skin,
+    ClickCommand, ClickKind, CommandTrait, EntityType, EquipSlot, LookClose, MAX_COOLDOWN_MS,
+    NewNpc, Skin,
 };
 use crate::{Location, NpcError, NpcId, NpcRegistry, Permissions, PlayerId, Result, parse_number};
 
@@ -67,6 +68,11 @@ pub enum NpcCommand {
         pitch: Option<f32>,
     },
     Cmd(CommandEdit),
+    Equip {
+        slot: EquipSlot,
+        item: Option<String>,
+    },
+    Equipment,
     List,
     Save,
     Reload,
@@ -128,9 +134,20 @@ pub const HELP_LINES: &[&str] = &[
     "/npc cmd clear <left|right>",
     "/npc cmd cooldown <ms>",
     "/npc cmd list",
+    "/npc equip <slot> <item|clear>",
+    "/npc equipment",
     "/npc list",
     "/npc save",
     "/npc reload",
+];
+
+const EQUIP_SLOTS: [EquipSlot; 6] = [
+    EquipSlot::MainHand,
+    EquipSlot::OffHand,
+    EquipSlot::Helmet,
+    EquipSlot::Chestplate,
+    EquipSlot::Leggings,
+    EquipSlot::Boots,
 ];
 
 /// Command surface bound to a registry and an optional persistence path.
@@ -327,6 +344,29 @@ impl NpcService {
             NpcCommand::Cmd(edit) => {
                 require(sender, "npc.cmd")?;
                 self.execute_edit(sender, edit)
+            }
+            NpcCommand::Equip { slot, item } => {
+                require(sender, "npc.equip")?;
+                let id = self.registry.require_selection(sender.id)?;
+                self.registry.set_equipment(id, slot, item.as_deref())?;
+                self.dirty = true;
+                let summary = match item {
+                    Some(item) => format!("{slot} -> {item}"),
+                    None => format!("cleared {slot}"),
+                };
+                Ok(CommandOutcome::line(format!(
+                    "Updated equipment for NPC #{id}: {summary}"
+                )))
+            }
+            NpcCommand::Equipment => {
+                require(sender, "npc.equip")?;
+                let id = self.registry.require_selection(sender.id)?;
+                let equipment = &self.registry.get(id)?.equipment;
+                let lines = EQUIP_SLOTS
+                    .iter()
+                    .map(|slot| format!("{slot}: {}", equipment.get(*slot).unwrap_or("empty")))
+                    .collect::<Vec<_>>();
+                Ok(CommandOutcome::lines(lines))
             }
             NpcCommand::List => {
                 require(sender, "npc.list")?;
@@ -601,6 +641,14 @@ pub fn parse_command(input: &str) -> Result<NpcCommand> {
             })
         }
         "cmd" => Ok(NpcCommand::Cmd(parse_edit(args)?)),
+        "equip" => parse_equip(args),
+        "equipment" => {
+            if args.is_empty() {
+                Ok(NpcCommand::Equipment)
+            } else {
+                parse_equip(args)
+            }
+        }
         "list" => {
             no_args(args, "list")?;
             Ok(NpcCommand::List)
@@ -618,6 +666,33 @@ pub fn parse_command(input: &str) -> Result<NpcCommand> {
             Ok(NpcCommand::Help)
         }
         other => Err(invalid(format!("unknown /npc subcommand: {other}"))),
+    }
+}
+
+fn parse_equip(args: &[&str]) -> Result<NpcCommand> {
+    let slot = EquipSlot::parse(
+        args.first()
+            .ok_or_else(|| invalid("usage: /npc equip <slot> <item|clear>"))?,
+    )?;
+    let rest = args.get(1..).unwrap_or(&[]);
+    if rest.is_empty() {
+        return Err(invalid("usage: /npc equip <slot> <item|clear>"));
+    }
+    let raw = rest.join(" ");
+    Ok(NpcCommand::Equip {
+        slot,
+        item: parse_equipment_item(&raw),
+    })
+}
+
+fn parse_equipment_item(raw: &str) -> Option<String> {
+    if matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "clear" | "none" | "off" | "empty"
+    ) {
+        None
+    } else {
+        Some(raw.to_string())
     }
 }
 

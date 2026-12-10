@@ -59,6 +59,17 @@ fn npcs_plugin_boots_serves_commands_and_tears_down() -> SdkResult<()> {
     assert_eq!(service.len(), 1);
     assert_eq!(registered.len(), 1);
 
+    let (result, messages) = dispatch(
+        &mut host,
+        &actor,
+        "/npc equip main_hand minecraft:diamond_sword",
+    );
+    assert!(matches!(result, Ok(CommandResult::Ok(_))));
+    assert_eq!(
+        messages,
+        vec!["Updated equipment for NPC #0: main_hand -> minecraft:diamond_sword".to_owned()]
+    );
+
     host.tick_folia();
     assert_eq!(service.viewer_count(), 1);
     assert_eq!(service.visible_count(player.as_u128()), 1);
@@ -85,6 +96,17 @@ fn npcs_plugin_boots_serves_commands_and_tears_down() -> SdkResult<()> {
     let (result, messages) = dispatch(&mut host, &actor, "/npc list");
     assert!(matches!(result, Ok(CommandResult::Ok(_))));
     assert!(messages[0].contains("SteveNPC"), "{messages:?}");
+
+    let (result, _) = dispatch(&mut host, &actor, "/npc select SteveNPC");
+    assert!(matches!(result, Ok(CommandResult::Ok(_))));
+    let (result, messages) = dispatch(&mut host, &actor, "/npc equipment");
+    assert!(matches!(result, Ok(CommandResult::Ok(_))));
+    assert!(
+        messages
+            .iter()
+            .any(|line| line == "main_hand: minecraft:diamond_sword"),
+        "{messages:?}"
+    );
 
     host.tick_folia();
     assert_eq!(service.viewer_count(), 1);

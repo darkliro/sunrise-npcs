@@ -38,6 +38,7 @@ const COMMAND_NODES: &[&str] = &[
     "npc.tphere",
     "npc.moveto",
     "npc.cmd",
+    "npc.equip",
     "npc.list",
     "npc.save",
     "npc.reload",
@@ -230,7 +231,7 @@ impl Plugin for NpcsPlugin {
             CommandSpec::new("npc")
                 .permission(ADMIN_NODE)
                 .description("Manage server NPCs")
-                .usage("/npc <create|select|remove|list|save|reload|help>")
+                .usage("/npc <create|select|remove|equip|list|save|reload|help>")
                 .arg(ArgSpec::optional("arguments").with_type(ArgumentType::GreedyString)),
             Box::new(move |context, server, sink| {
                 run_command(&command_service, context, server, sink)

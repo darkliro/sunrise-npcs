@@ -13,8 +13,8 @@ use thiserror::Error;
 
 pub use command::{CommandOutcome, CommandSender, NpcCommand, NpcService, parse_command};
 pub use model::{
-    ClickCommand, ClickKind, CommandTrait, EntityType, EquipSlot, Equipment, LookClose, NewNpc,
-    Npc, NpcSnapshot, Skin, Traits, Waypoints,
+    ClickCommand, ClickKind, CommandTrait, EntityPose, EntityType, EquipSlot, Equipment, LookClose,
+    NewNpc, Npc, NpcSnapshot, Skin, Traits, Waypoints,
 };
 pub use registry::{ClickResult, NpcRegistry};
 pub use sdk_plugin::NpcsPlugin;

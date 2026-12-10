@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -11,6 +12,8 @@ pub const MAX_CLICK_COMMANDS: usize = 32;
 pub const MAX_COOLDOWN_MS: u64 = 3_600_000;
 pub const MAX_WAYPOINTS: usize = 64;
 pub const MAX_PAUSE_MS: u64 = 3_600_000;
+pub const MAX_AGE: i32 = 24_000;
+pub const MIN_AGE: i32 = -24_000;
 
 /// Entity type used to spawn the NPC body.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -115,6 +118,114 @@ impl Serialize for EntityType {
 }
 
 impl<'de> Deserialize<'de> for EntityType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(de::Error::custom)
+    }
+}
+
+/// Body pose applied to the NPC entity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EntityPose {
+    Standing,
+    Sneaking,
+    Swimming,
+    FallFlying,
+    Sleeping,
+    Dying,
+    LongJumping,
+    Croaking,
+    UsingTongue,
+    Sitting,
+    Roaring,
+    Sniffing,
+    Digging,
+    Emerging,
+    Other(String),
+}
+
+impl EntityPose {
+    pub fn parse(raw: &str) -> Result<Self> {
+        let value = validate_pose(raw)?;
+        Ok(match value.as_str() {
+            "standing" => Self::Standing,
+            "sneaking" => Self::Sneaking,
+            "swimming" => Self::Swimming,
+            "fall_flying" => Self::FallFlying,
+            "sleeping" => Self::Sleeping,
+            "dying" => Self::Dying,
+            "long_jumping" => Self::LongJumping,
+            "croaking" => Self::Croaking,
+            "using_tongue" => Self::UsingTongue,
+            "sitting" => Self::Sitting,
+            "roaring" => Self::Roaring,
+            "sniffing" => Self::Sniffing,
+            "digging" => Self::Digging,
+            "emerging" => Self::Emerging,
+            _ => Self::Other(value),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Standing => "standing",
+            Self::Sneaking => "sneaking",
+            Self::Swimming => "swimming",
+            Self::FallFlying => "fall_flying",
+            Self::Sleeping => "sleeping",
+            Self::Dying => "dying",
+            Self::LongJumping => "long_jumping",
+            Self::Croaking => "croaking",
+            Self::UsingTongue => "using_tongue",
+            Self::Sitting => "sitting",
+            Self::Roaring => "roaring",
+            Self::Sniffing => "sniffing",
+            Self::Digging => "digging",
+            Self::Emerging => "emerging",
+            Self::Other(value) => value.as_str(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_pose(self.as_str()).map(|_| ())
+    }
+}
+
+fn validate_pose(raw: &str) -> Result<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() || value.chars().count() > 64 {
+        return Err(NpcError::InvalidArgument(format!("invalid pose: {raw}")));
+    }
+    if !value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+    {
+        return Err(NpcError::InvalidArgument(format!("invalid pose: {raw}")));
+    }
+    Ok(value)
+}
+
+impl fmt::Display for EntityPose {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for EntityPose {
+    type Err = NpcError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Self::parse(s)
+    }
+}
+
+impl Serialize for EntityPose {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for EntityPose {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
         Self::parse(&raw).map_err(de::Error::custom)
@@ -555,6 +666,14 @@ pub struct Npc {
     pub equipment: Equipment,
     #[serde(default)]
     pub hologram: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riding: Option<NpcId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age: Option<i32>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub poses: BTreeSet<EntityPose>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<Uuid>,
     #[serde(default)]
     pub traits: Traits,
 }
@@ -575,6 +694,16 @@ impl Npc {
         for line in &self.hologram {
             validate_text(line, "hologram line", 256)?;
         }
+        if self.riding == Some(self.id) {
+            return Err(NpcError::InvalidArgument("npc cannot ride itself".into()));
+        }
+        if let Some(age) = self.age {
+            validate_age(age)?;
+        }
+        for pose in &self.poses {
+            pose.validate()?;
+        }
+        validate_owners(&self.owners)?;
         self.traits.validate()
     }
 
@@ -587,8 +716,38 @@ impl Npc {
             skin: self.skin.clone(),
             equipment: self.equipment.clone(),
             hologram: self.hologram.clone(),
+            riding: self.riding,
+            age: self.age,
+            poses: self.poses.clone(),
+            owners: self.owners.clone(),
         }
     }
+}
+
+pub(crate) fn validate_age(age: i32) -> Result<i32> {
+    if !(MIN_AGE..=MAX_AGE).contains(&age) {
+        return Err(NpcError::InvalidArgument(format!(
+            "age must be between {MIN_AGE} and {MAX_AGE}"
+        )));
+    }
+    Ok(age)
+}
+
+pub(crate) fn validate_owners(owners: &[Uuid]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for owner in owners {
+        if owner.is_nil() {
+            return Err(NpcError::InvalidArgument(
+                "owner uuid must not be nil".into(),
+            ));
+        }
+        if !seen.insert(*owner) {
+            return Err(NpcError::InvalidArgument(format!(
+                "duplicate owner uuid: {owner}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Spawn payload sent to a viewer.
@@ -601,6 +760,10 @@ pub struct NpcSnapshot {
     pub skin: Option<Skin>,
     pub equipment: Equipment,
     pub hologram: Vec<String>,
+    pub riding: Option<NpcId>,
+    pub age: Option<i32>,
+    pub poses: BTreeSet<EntityPose>,
+    pub owners: Vec<Uuid>,
 }
 
 /// Input for [`crate::NpcRegistry::create`].
