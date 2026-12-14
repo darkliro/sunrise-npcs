@@ -28,13 +28,14 @@ namespaced types are preserved.
 | --- | --- |
 | Plugin struct | `NpcsPlugin` |
 | Manifest name | `sunrise-npcs` |
-| API version | `ApiVersion::new(3, 5)` |
+| API version | `ApiVersion::new(5, 0)` |
 | Registered service | `NpcsService` |
 | Soft dependencies | none |
 | Host hooks | `/npc` command, 20-tick view task, `PlayerQuitEvent` listener |
 
 The crate is built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk)
-v3.5.0; `Cargo.lock` pins the SDK to `3.5.0`.
+v5.0.0; `Cargo.lock` pins the SDK to `5.0.0`. A 5.0 host rejects 4.x declarations, so this build
+loads only on an SDK 5.0 host.
 
 ```rust
 use sunrise_npcs::{NpcRegistry, NpcService};

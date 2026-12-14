@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk` v3.5.0 host binding for the NPC engine.
+//! `sunrise-plugin-sdk` v5.0.0 host binding for the NPC engine.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -180,7 +180,7 @@ impl NpcsPlugin {
     pub fn new() -> Self {
         Self {
             meta: PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(4, 0)),
+                .with_api_version(ApiVersion::new(5, 0)),
             service: NpcsService::new(),
             tick_task: None,
         }
