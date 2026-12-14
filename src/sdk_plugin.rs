@@ -180,7 +180,7 @@ impl NpcsPlugin {
     pub fn new() -> Self {
         Self {
             meta: PluginMeta::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(3, 5)),
+                .with_api_version(ApiVersion::new(4, 0)),
             service: NpcsService::new(),
             tick_task: None,
         }
