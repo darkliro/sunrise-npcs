@@ -49,10 +49,19 @@ const COMMAND_NODES: &[&str] = &[
     "npc.reload",
 ];
 
+#[derive(Debug, Clone)]
+struct SpawnedEntity {
+    handle: CustomEntityHandle,
+    location: Location,
+    name: String,
+    entity_type: crate::EntityType,
+}
+
 #[derive(Debug, Default)]
 struct EntityState {
     owner: Option<CustomEntityOwner>,
-    handles: BTreeMap<NpcId, CustomEntityHandle>,
+    handles: BTreeMap<NpcId, SpawnedEntity>,
+    pending_despawns: Vec<CustomEntityHandle>,
 }
 
 /// Shared NPC engine handle exposed to other plugins through the service registry.
@@ -111,6 +120,9 @@ impl NpcsService {
         let Some(owner) = state.owner.clone() else {
             return;
         };
+        for handle in std::mem::take(&mut state.pending_despawns) {
+            let _ = host.remove_nbt_entity(&owner, handle);
+        }
         let ids: BTreeSet<NpcId> = service.registry().ids().into_iter().collect();
         let stale: Vec<NpcId> = state
             .handles
@@ -119,24 +131,39 @@ impl NpcsService {
             .copied()
             .collect();
         for id in stale {
-            let Some(handle) = state.handles.remove(&id) else {
+            let Some(spawned) = state.handles.remove(&id) else {
                 continue;
             };
-            let _ = host.remove_nbt_entity(&owner, handle);
+            let _ = host.remove_nbt_entity(&owner, spawned.handle);
         }
         for id in ids {
-            if state.handles.contains_key(&id) {
-                continue;
-            }
             let Ok(npc) = service.registry().get(id) else {
                 continue;
             };
             let Ok(location) = SdkLocation::try_from(&npc.location) else {
                 continue;
             };
+            if let Some(spawned) = state.handles.get(&id) {
+                if spawned.location == npc.location
+                    && spawned.name == npc.name
+                    && spawned.entity_type == npc.entity_type
+                {
+                    continue;
+                }
+                let old = state.handles.remove(&id).expect("handle present");
+                let _ = host.remove_nbt_entity(&owner, old.handle);
+            }
             let world = location.world.clone();
             if let Ok(handle) = host.spawn_nbt_entity(&owner, &world, &location, &npc_nbt(npc)) {
-                state.handles.insert(id, handle);
+                state.handles.insert(
+                    id,
+                    SpawnedEntity {
+                        handle,
+                        location: npc.location.clone(),
+                        name: npc.name.clone(),
+                        entity_type: npc.entity_type.clone(),
+                    },
+                );
             }
         }
     }
@@ -147,8 +174,13 @@ impl NpcsService {
         let Some(owner) = state.owner.clone() else {
             return;
         };
-        let handles: Vec<CustomEntityHandle> =
-            std::mem::take(&mut state.handles).into_values().collect();
+        for handle in std::mem::take(&mut state.pending_despawns) {
+            let _ = host.remove_nbt_entity(&owner, handle);
+        }
+        let handles: Vec<CustomEntityHandle> = std::mem::take(&mut state.handles)
+            .into_values()
+            .map(|spawned| spawned.handle)
+            .collect();
         for handle in handles {
             let _ = host.remove_nbt_entity(&owner, handle);
         }
@@ -195,7 +227,11 @@ impl NpcsService {
         *service = NpcService::new(NpcRegistry::new(), path);
         drop(service);
         *self.view_lock() = ViewEngine::new();
-        self.entity_lock().handles.clear();
+        let mut state = self.entity_lock();
+        let handles = std::mem::take(&mut state.handles);
+        state
+            .pending_despawns
+            .extend(handles.into_values().map(|spawned| spawned.handle));
     }
 
     /// Syncs online players into the view engine and recomputes per-viewer NPC visibility.
@@ -502,5 +538,75 @@ mod tests {
 
         service.tick(&mut host);
         assert_eq!(service.spawned_entity_count(), 0);
+    }
+
+    #[test]
+    fn reset_despawns_old_entities_on_next_sync() {
+        let owner = owner();
+        let mut engine = CustomEntityEngine::new();
+        let service = NpcsService::new();
+        service.set_custom_entity_owner(owner.clone());
+        let sender = admin();
+
+        service
+            .execute(&sender, "/npc create Alpha villager", 0)
+            .expect("create npc");
+        service.sync_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 1);
+
+        service.reset();
+        assert_eq!(service.spawned_entity_count(), 0);
+        service.sync_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 0);
+        assert!(service.entity_lock().pending_despawns.is_empty());
+    }
+
+    #[test]
+    fn editing_npc_params_respawns_custom_entity() {
+        let owner = owner();
+        let mut engine = CustomEntityEngine::new();
+        let service = NpcsService::new();
+        service.set_custom_entity_owner(owner.clone());
+        let sender = admin();
+
+        service
+            .execute(&sender, "/npc create Alpha villager", 0)
+            .expect("create npc");
+        service.sync_custom_entities(&mut engine);
+        let id = service
+            .entity_lock()
+            .handles
+            .keys()
+            .next()
+            .copied()
+            .expect("spawned id");
+        let first = service.entity_lock().handles.get(&id).unwrap().handle;
+
+        let moved = Location::new("overworld", 12.0, 70.0, -4.0);
+        service
+            .lock()
+            .registry_mut()
+            .teleport(id, moved.clone())
+            .expect("teleport npc");
+        service.sync_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 1);
+        assert!(engine.entity_nbt(first).is_none());
+        let second = service.entity_lock().handles.get(&id).unwrap().handle;
+        assert_ne!(first, second);
+
+        service
+            .lock()
+            .registry_mut()
+            .rename(id, "Beta")
+            .expect("rename npc");
+        service.sync_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 1);
+        assert!(engine.entity_nbt(second).is_none());
+        let third = service.entity_lock().handles.get(&id).unwrap().handle;
+        assert_ne!(second, third);
+        assert_eq!(
+            service.entity_lock().handles.get(&id).unwrap().location,
+            moved
+        );
     }
 }
