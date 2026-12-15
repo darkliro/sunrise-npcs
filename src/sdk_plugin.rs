@@ -1,6 +1,6 @@
-//! `sunrise-plugin-sdk` v7.0.0 host binding for the NPC engine.
+//! `sunrise-plugin-sdk` v8.0.0 host binding for the NPC engine.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,18 +8,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sunrise_plugin_sdk::actor::MessageSink;
 use sunrise_plugin_sdk::brigadier::ArgumentType;
 use sunrise_plugin_sdk::command::{ArgSpec, CommandContext, CommandSpec};
+use sunrise_plugin_sdk::custom_entity::{
+    CustomEntityHandle, CustomEntityHost, CustomEntityOwner,
+};
 use sunrise_plugin_sdk::error::{SdkError, SdkResult};
+use sunrise_plugin_sdk::nbt::{NbtCompound, NbtValue};
 use sunrise_plugin_sdk::event::EventPriority;
 use sunrise_plugin_sdk::events::player::PlayerQuitEvent;
 use sunrise_plugin_sdk::folia::FoliaTaskId;
 use sunrise_plugin_sdk::manager::{Plugin, PluginContext};
 use sunrise_plugin_sdk::plugin::{ApiVersion, CommandResult, PluginMeta};
 use sunrise_plugin_sdk::server::ServerContext;
+use sunrise_plugin_sdk::spatial::Location as SdkLocation;
 
 use crate::command::{CommandOutcome, CommandSender, NpcService};
 use crate::registry::NpcRegistry;
 use crate::view::{ViewEngine, Viewer};
-use crate::{Location, NpcError, Permissions};
+use crate::{Location, NpcError, NpcId, Permissions};
 
 pub const PLUGIN_NAME: &str = "sunrise-npcs";
 const ADMIN_NODE: &str = "sunrise.npcs.admin";
@@ -44,11 +49,18 @@ const COMMAND_NODES: &[&str] = &[
     "npc.reload",
 ];
 
+#[derive(Debug, Default)]
+struct EntityState {
+    owner: Option<CustomEntityOwner>,
+    handles: BTreeMap<NpcId, CustomEntityHandle>,
+}
+
 /// Shared NPC engine handle exposed to other plugins through the service registry.
 #[derive(Clone, Debug)]
 pub struct NpcsService {
     inner: Arc<Mutex<NpcService>>,
     views: Arc<Mutex<ViewEngine>>,
+    entities: Arc<Mutex<EntityState>>,
 }
 
 impl Default for NpcsService {
@@ -62,6 +74,7 @@ impl NpcsService {
         Self {
             inner: Arc::new(Mutex::new(NpcService::new(NpcRegistry::new(), None))),
             views: Arc::new(Mutex::new(ViewEngine::new())),
+            entities: Arc::new(Mutex::new(EntityState::default())),
         }
     }
 
@@ -75,6 +88,70 @@ impl NpcsService {
         self.views
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn entity_lock(&self) -> MutexGuard<'_, EntityState> {
+        self.entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn set_custom_entity_owner(&self, owner: CustomEntityOwner) {
+        self.entity_lock().owner = Some(owner);
+    }
+
+    pub fn spawned_entity_count(&self) -> usize {
+        self.entity_lock().handles.len()
+    }
+
+    /// Spawns missing NPC entities and despawns removed ones through the host capability.
+    pub fn sync_custom_entities(&self, host: &mut dyn CustomEntityHost) {
+        let service = self.lock();
+        let mut state = self.entity_lock();
+        let Some(owner) = state.owner.clone() else {
+            return;
+        };
+        let ids: BTreeSet<NpcId> = service.registry().ids().into_iter().collect();
+        let stale: Vec<NpcId> = state
+            .handles
+            .keys()
+            .filter(|id| !ids.contains(id))
+            .copied()
+            .collect();
+        for id in stale {
+            let Some(handle) = state.handles.remove(&id) else {
+                continue;
+            };
+            let _ = host.remove_nbt_entity(&owner, handle);
+        }
+        for id in ids {
+            if state.handles.contains_key(&id) {
+                continue;
+            }
+            let Ok(npc) = service.registry().get(id) else {
+                continue;
+            };
+            let Ok(location) = SdkLocation::try_from(&npc.location) else {
+                continue;
+            };
+            let world = location.world.clone();
+            if let Ok(handle) = host.spawn_nbt_entity(&owner, &world, &location, &npc_nbt(npc)) {
+                state.handles.insert(id, handle);
+            }
+        }
+    }
+
+    /// Removes every entity this plugin spawned from the host.
+    pub fn cleanup_custom_entities(&self, host: &mut dyn CustomEntityHost) {
+        let mut state = self.entity_lock();
+        let Some(owner) = state.owner.clone() else {
+            return;
+        };
+        let handles: Vec<CustomEntityHandle> =
+            std::mem::take(&mut state.handles).into_values().collect();
+        for handle in handles {
+            let _ = host.remove_nbt_entity(&owner, handle);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -118,6 +195,7 @@ impl NpcsService {
         *service = NpcService::new(NpcRegistry::new(), path);
         drop(service);
         *self.view_lock() = ViewEngine::new();
+        self.entity_lock().handles.clear();
     }
 
     /// Syncs online players into the view engine and recomputes per-viewer NPC visibility.
@@ -149,8 +227,14 @@ impl NpcsService {
                 views.remove_viewer(stale);
             }
         }
-        let service = self.lock();
-        let _updates = views.tick(service.registry());
+        {
+            let service = self.lock();
+            let _updates = views.tick(service.registry());
+        }
+        drop(views);
+        if let Some(host) = server.custom_entity_host() {
+            self.sync_custom_entities(host);
+        }
     }
 
     fn execute(
@@ -202,7 +286,9 @@ impl Plugin for NpcsPlugin {
             SdkError::PluginError(format!("create {}: {error}", data_dir.display()))
         })?;
         let path = data_dir.join("npcs.toml");
+        let owner = ctx.custom_entity_owner();
         self.service.set_path(path.clone());
+        self.service.set_custom_entity_owner(owner);
         if path.exists() {
             self.service
                 .load()
@@ -244,6 +330,9 @@ impl Plugin for NpcsPlugin {
             let owner = ctx.folia_owner();
             let _ = ctx.server().global_scheduler_mut().cancel(&owner, task);
         }
+        if let Some(host) = ctx.server().custom_entity_host() {
+            self.service.cleanup_custom_entities(host);
+        }
         if let Err(error) = self.service.save() {
             ctx.logger()
                 .warn(PLUGIN_NAME, &format!("failed to save NPCs: {error}"));
@@ -265,7 +354,11 @@ fn run_command(
     } else {
         format!("/{} {}", context.label, context.args.join(" "))
     };
-    match service.execute(&sender, &input, now_ms()) {
+    let outcome = service.execute(&sender, &input, now_ms());
+    if let Some(host) = server.custom_entity_host() {
+        service.sync_custom_entities(host);
+    }
+    match outcome {
         Ok(outcome) => emit(outcome, sink),
         Err(error) => error_result(error),
     }
@@ -310,10 +403,104 @@ fn error_result(error: NpcError) -> CommandResult {
     }
 }
 
+fn npc_nbt(npc: &crate::Npc) -> NbtCompound {
+    let mut nbt = NbtCompound::new();
+    let entity_type = npc.entity_type.to_string();
+    let id = if entity_type.contains(':') {
+        entity_type
+    } else {
+        format!("minecraft:{entity_type}")
+    };
+    nbt.insert("id", NbtValue::String(id));
+    nbt.insert("CustomName", NbtValue::String(npc.name.clone()));
+    nbt
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sunrise_plugin_sdk::custom_entity::CustomEntityEngine;
+    use sunrise_plugin_sdk::live_host::LiveServerHost;
+
+    fn owner() -> CustomEntityOwner {
+        let mut host = LiveServerHost::new();
+        host.plugin_context(PLUGIN_NAME).custom_entity_owner()
+    }
+
+    fn admin() -> CommandSender {
+        let mut permissions = Permissions::new();
+        permissions.grant("*");
+        CommandSender::new(1, "Admin")
+            .with_permissions(permissions)
+            .at(Location::new("overworld", 0.0, 64.0, 0.0))
+    }
+
+    #[test]
+    fn custom_entity_host_spawns_and_despawns_npcs() {
+        let owner = owner();
+        let mut engine = CustomEntityEngine::new();
+        let service = NpcsService::new();
+        service.set_custom_entity_owner(owner.clone());
+        let sender = admin();
+
+        service
+            .execute(&sender, "/npc create Alpha villager", 0)
+            .expect("create npc");
+        service.sync_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 1);
+        assert_eq!(service.spawned_entity_count(), 1);
+
+        service
+            .execute(&sender, "/npc remove Alpha", 0)
+            .expect("remove npc");
+        service.sync_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 0);
+        assert_eq!(service.spawned_entity_count(), 0);
+    }
+
+    #[test]
+    fn cleanup_on_disable_removes_spawned_entities() {
+        let owner = owner();
+        let mut engine = CustomEntityEngine::new();
+        let service = NpcsService::new();
+        service.set_custom_entity_owner(owner.clone());
+        let sender = admin();
+
+        service
+            .execute(&sender, "/npc create Alpha villager", 0)
+            .expect("create first npc");
+        service
+            .execute(&sender, "/npc create Beta zombie", 0)
+            .expect("create second npc");
+        service.sync_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 2);
+
+        service.cleanup_custom_entities(&mut engine);
+        assert_eq!(engine.custom_entity_count(&owner), 0);
+        assert_eq!(service.spawned_entity_count(), 0);
+        service.reset();
+    }
+
+    #[test]
+    fn missing_custom_entity_host_falls_back_gracefully() {
+        let mut host = LiveServerHost::new();
+        let service = NpcsService::new();
+        service.set_custom_entity_owner(owner());
+        let sender = admin();
+        service
+            .execute(&sender, "/npc create Alpha villager", 0)
+            .expect("create npc");
+
+        service.tick(&mut host);
+        assert_eq!(service.spawned_entity_count(), 0);
+    }
 }
